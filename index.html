@@ -1,10 +1,10 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>LET'S MEET</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 
 <style>
 * {
@@ -200,6 +200,11 @@ label {
   cursor: pointer;
 }
 
+.submit-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .secondary-button {
   width: 100%;
   background: #eee;
@@ -277,7 +282,7 @@ footer {
     <form id="inviteForm">
 
       <label>Your name</label>
-      <input id="name" type="text" placeholder="Enter your name" required>
+      <input id="name" type="text" maxlength="40" placeholder="Enter your name" required>
 
       <label>Activity</label>
       <select id="type" required>
@@ -310,14 +315,14 @@ footer {
         <option value="4">4 people</option>
         <option value="5">5 people</option>
         <option value="6">6 people</option>
-        <option value="More than 6">More than 6</option>
+        <option value="7">More than 6</option>
       </select>
 
       <label>Message</label>
-      <textarea id="message" rows="3"
+      <textarea id="message" rows="3" maxlength="300"
         placeholder="Write something about your invitation..."></textarea>
 
-      <button class="submit-button" type="submit">
+      <button id="submitBtn" class="submit-button" type="submit">
         Publish invitation
       </button>
 
@@ -328,7 +333,7 @@ footer {
     </form>
   </div>
 
-  <h2>Discover invitations</h2>
+  <h2 id="listTitle">Discover invitations</h2>
 
   <div class="filters">
     <button class="filter active" onclick="setFilter('All', this)">All</button>
@@ -342,7 +347,7 @@ footer {
   <div id="invitationList"></div>
 
   <h2>My invitations</h2>
-  <button class="secondary-button" onclick="showMyEvents()">
+  <button id="myBtn" class="secondary-button" onclick="showMyEvents()">
     View my invitations
   </button>
 
@@ -354,13 +359,71 @@ footer {
 
 <script>
 
-// Load saved invitations from this browser
-let invitations = JSON.parse(
-  localStorage.getItem('letsMeetInvitations') || '[]'
-);
+// ---------- Settings ----------
+const SUPABASE_URL = 'https://dkslmkknknuiiakaqddv.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_eopoLwRZ7m_w30zHKbQQFg_WnNOzlX8';
+const API = SUPABASE_URL + '/rest/v1/invitations';
+const HEADERS = {
+  'apikey': SUPABASE_KEY,
+  'Content-Type': 'application/json'
+};
 
+// ---------- Telegram ----------
+const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+let tgUser = null;
+
+if (tg) {
+  try {
+    tg.ready();
+    tg.expand();
+    if (tg.initDataUnsafe && tg.initDataUnsafe.user) {
+      tgUser = tg.initDataUnsafe.user;
+    }
+  } catch (e) {}
+}
+
+function notify(text) {
+  if (tg && tg.showAlert) {
+    try { tg.showAlert(text); return; } catch (e) {}
+  }
+  alert(text);
+}
+
+// ---------- State ----------
+let invitations = [];
 let currentFilter = 'All';
+let showMine = false;
+let loadError = false;
+let loading = true;
 
+// Prefill name and minimum date
+if (tgUser && tgUser.first_name) {
+  document.getElementById('name').value = tgUser.first_name;
+}
+document.getElementById('date').min = new Date().toISOString().slice(0, 10);
+
+// ---------- Database ----------
+async function loadInvitations() {
+  loading = true;
+  loadError = false;
+  render();
+
+  try {
+    const res = await fetch(
+      API + '?select=*&order=created_at.desc&limit=100',
+      { headers: HEADERS }
+    );
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    invitations = await res.json();
+  } catch (e) {
+    loadError = true;
+  }
+
+  loading = false;
+  render();
+}
+
+// ---------- UI ----------
 function openForm() {
   document.getElementById('formbox').style.display = 'block';
   document.getElementById('formbox').scrollIntoView({
@@ -376,10 +439,10 @@ function chooseCategory(type, element) {
   document.querySelectorAll('.category').forEach(function(item) {
     item.classList.remove('active');
   });
-
   element.classList.add('active');
 
   currentFilter = type;
+  syncFilterButtons();
   render();
 }
 
@@ -389,23 +452,52 @@ function setFilter(type, element) {
   document.querySelectorAll('.filter').forEach(function(item) {
     item.classList.remove('active');
   });
-
   element.classList.add('active');
 
+  document.querySelectorAll('.category').forEach(function(item) {
+    item.classList.remove('active');
+  });
+
   render();
+}
+
+function syncFilterButtons() {
+  const names = ['All', 'Coffee', 'Lunch', 'Dinner', 'Walk', 'Other'];
+  document.querySelectorAll('.filter').forEach(function(button, index) {
+    button.classList.toggle('active', names[index] === currentFilter);
+  });
+}
+
+function peopleLabel(n) {
+  const num = Number(n);
+  return num >= 7 ? '7+' : String(num);
 }
 
 function render() {
   const list = document.getElementById('invitationList');
   list.innerHTML = '';
 
+  if (loading) {
+    list.innerHTML = '<div class="empty">Loading invitations...</div>';
+    return;
+  }
+
+  if (loadError) {
+    list.innerHTML =
+      '<div class="empty">Could not load invitations. Please check your connection and try again.</div>';
+    return;
+  }
+
   let filtered = invitations.filter(function(invitation) {
-    return currentFilter === 'All' || invitation.type === currentFilter;
+    const typeOk = currentFilter === 'All' || invitation.type === currentFilter;
+    const mineOk = !showMine || (tgUser && invitation.telegram_id === tgUser.id);
+    return typeOk && mineOk;
   });
 
   if (filtered.length === 0) {
-    list.innerHTML =
-      '<div class="empty">No invitations yet. Be the first to create one!</div>';
+    list.innerHTML = showMine
+      ? '<div class="empty">You have not created any invitations yet.</div>'
+      : '<div class="empty">No invitations yet. Be the first to create one!</div>';
     return;
   }
 
@@ -414,7 +506,7 @@ function render() {
     card.className = 'invitation';
 
     const title = document.createElement('h3');
-    title.textContent = invitation.type + ' in ' + invitation.city;
+    title.textContent = invitation.type + ' in ' + (invitation.city || '');
 
     const tag = document.createElement('div');
     tag.className = 'tag';
@@ -423,9 +515,9 @@ function render() {
     const details = document.createElement('p');
     details.textContent =
       '👤 ' + invitation.name +
-      ' · 📅 ' + invitation.date +
-      ' · 🕒 ' + invitation.time +
-      ' · 👥 ' + invitation.people + ' people';
+      ' · 📅 ' + (invitation.date || '') +
+      ' · 🕒 ' + (invitation.time || '') +
+      ' · 👥 ' + peopleLabel(invitation.people) + ' people';
 
     const message = document.createElement('p');
     message.textContent = invitation.message || 'Come and meet new people!';
@@ -433,7 +525,6 @@ function render() {
     const join = document.createElement('button');
     join.className = 'join-button';
     join.textContent = 'Join';
-
     join.onclick = function() {
       joinEvent(invitation.id);
     };
@@ -448,60 +539,100 @@ function render() {
   });
 }
 
-document.getElementById('inviteForm').addEventListener('submit', function(ev) {
+// ---------- Create invitation ----------
+document.getElementById('inviteForm').addEventListener('submit', async function(ev) {
   ev.preventDefault();
 
-  invitations.unshift({
-    id: Date.now(),
-    name: document.getElementById('name').value,
+  const form = this;
+  const btn = document.getElementById('submitBtn');
+
+  const body = {
+    name: document.getElementById('name').value.trim(),
     type: document.getElementById('type').value,
     city: document.getElementById('city').value,
     date: document.getElementById('date').value,
     time: document.getElementById('time').value,
-    people: document.getElementById('people').value,
-    message: document.getElementById('message').value
-  });
+    people: parseInt(document.getElementById('people').value, 10),
+    message: document.getElementById('message').value.trim(),
+    telegram_id: tgUser ? tgUser.id : null
+  };
 
-  // Save invitations in the browser
-  localStorage.setItem(
-    'letsMeetInvitations',
-    JSON.stringify(invitations)
-  );
+  if (!body.name) {
+    notify('Please enter your name.');
+    return;
+  }
 
-  this.reset();
+  btn.disabled = true;
+  btn.textContent = 'Publishing...';
 
-  document.getElementById('formbox').style.display = 'none';
+  try {
+    const res = await fetch(API, {
+      method: 'POST',
+      headers: Object.assign({ 'Prefer': 'return=representation' }, HEADERS),
+      body: JSON.stringify(body)
+    });
 
-  currentFilter = 'All';
+    if (!res.ok) throw new Error('HTTP ' + res.status);
 
-  document.querySelectorAll('.filter').forEach(function(button, index) {
-    button.classList.toggle('active', index === 0);
-  });
+    const saved = await res.json();
+    if (saved && saved[0]) invitations.unshift(saved[0]);
 
-  document.querySelectorAll('.category').forEach(function(item, index) {
-    item.classList.toggle('active', index === 0);
-  });
+    form.reset();
+    if (tgUser && tgUser.first_name) {
+      document.getElementById('name').value = tgUser.first_name;
+    }
+    closeForm();
 
-  render();
+    currentFilter = 'All';
+    showMine = false;
+    document.getElementById('myBtn').textContent = 'View my invitations';
+    document.getElementById('listTitle').textContent = 'Discover invitations';
+    syncFilterButtons();
+    document.querySelectorAll('.category').forEach(function(item, index) {
+      item.classList.toggle('active', index === 0);
+    });
 
-  window.scrollTo({
-    top: 350,
-    behavior: 'smooth'
-  });
+    render();
 
-  alert('Your invitation has been created!');
+    document.getElementById('listTitle').scrollIntoView({
+      behavior: 'smooth'
+    });
+
+    notify('Your invitation has been created!');
+  } catch (e) {
+    notify('Could not publish your invitation. Please try again.');
+  }
+
+  btn.disabled = false;
+  btn.textContent = 'Publish invitation';
 });
 
+// ---------- Other actions ----------
 function joinEvent(id) {
-  alert('Joining invitations will be available when user accounts are connected.');
+  notify('Joining invitations will be available soon.');
 }
 
 function showMyEvents() {
-  alert('Your personal invitations will be available when user accounts are connected.');
+  if (!tgUser) {
+    notify('Open this app inside Telegram to see your own invitations.');
+    return;
+  }
+
+  showMine = !showMine;
+  document.getElementById('myBtn').textContent =
+    showMine ? 'Show all invitations' : 'View my invitations';
+  document.getElementById('listTitle').textContent =
+    showMine ? 'My invitations' : 'Discover invitations';
+
+  render();
+
+  document.getElementById('listTitle').scrollIntoView({
+    behavior: 'smooth'
+  });
 }
 
-// Show saved invitations when the page opens
-render();
+// Load invitations when the page opens
+loadInvitations();
 
 </script>
 
