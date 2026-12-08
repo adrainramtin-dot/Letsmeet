@@ -165,6 +165,11 @@ h2 {
   cursor: pointer;
 }
 
+.join-button:disabled {
+  background: #c9c6ee;
+  cursor: default;
+}
+
 .form-box {
   display: none;
   background: white;
@@ -363,6 +368,7 @@ footer {
 const SUPABASE_URL = 'https://dkslmkknknuiiakaqddv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_eopoLwRZ7m_w30zHKbQQFg_WnNOzlX8';
 const API = SUPABASE_URL + '/rest/v1/invitations';
+const JOINS_API = SUPABASE_URL + '/rest/v1/joins';
 const HEADERS = {
   'apikey': SUPABASE_KEY,
   'Content-Type': 'application/json'
@@ -391,6 +397,7 @@ function notify(text) {
 
 // ---------- State ----------
 let invitations = [];
+let joins = [];
 let currentFilter = 'All';
 let showMine = false;
 let loadError = false;
@@ -409,18 +416,39 @@ async function loadInvitations() {
   render();
 
   try {
-    const res = await fetch(
-      API + '?select=*&order=created_at.desc&limit=100',
-      { headers: HEADERS }
-    );
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    invitations = await res.json();
+    const results = await Promise.all([
+      fetch(API + '?select=*&order=created_at.desc&limit=100', { headers: HEADERS }),
+      fetch(JOINS_API + '?select=invitation_id,telegram_id&limit=1000', { headers: HEADERS })
+    ]);
+
+    if (!results[0].ok) throw new Error('HTTP ' + results[0].status);
+    invitations = await results[0].json();
+    joins = results[1].ok ? await results[1].json() : [];
   } catch (e) {
     loadError = true;
   }
 
   loading = false;
   render();
+}
+
+function joinedCount(id) {
+  return joins.filter(function(j) { return j.invitation_id === id; }).length;
+}
+
+function hasJoined(id) {
+  return !!tgUser && joins.some(function(j) {
+    return j.invitation_id === id && j.telegram_id === tgUser.id;
+  });
+}
+
+function isMine(invitation) {
+  return !!tgUser && invitation.telegram_id === tgUser.id;
+}
+
+function isFull(invitation) {
+  const total = Number(invitation.people);
+  return total < 7 && joinedCount(invitation.id) + 1 >= total;
 }
 
 // ---------- UI ----------
@@ -490,13 +518,13 @@ function render() {
 
   let filtered = invitations.filter(function(invitation) {
     const typeOk = currentFilter === 'All' || invitation.type === currentFilter;
-    const mineOk = !showMine || (tgUser && invitation.telegram_id === tgUser.id);
+    const mineOk = !showMine || isMine(invitation) || hasJoined(invitation.id);
     return typeOk && mineOk;
   });
 
   if (filtered.length === 0) {
     list.innerHTML = showMine
-      ? '<div class="empty">You have not created any invitations yet.</div>'
+      ? '<div class="empty">You have no invitations yet.</div>'
       : '<div class="empty">No invitations yet. Be the first to create one!</div>';
     return;
   }
@@ -517,17 +545,28 @@ function render() {
       '👤 ' + invitation.name +
       ' · 📅 ' + (invitation.date || '') +
       ' · 🕒 ' + (invitation.time || '') +
-      ' · 👥 ' + peopleLabel(invitation.people) + ' people';
+      ' · 👥 ' + (joinedCount(invitation.id) + 1) + '/' + peopleLabel(invitation.people);
 
     const message = document.createElement('p');
     message.textContent = invitation.message || 'Come and meet new people!';
 
     const join = document.createElement('button');
     join.className = 'join-button';
-    join.textContent = 'Join';
-    join.onclick = function() {
-      joinEvent(invitation.id);
-    };
+    if (isMine(invitation)) {
+      join.textContent = 'Your invitation';
+      join.disabled = true;
+    } else if (hasJoined(invitation.id)) {
+      join.textContent = 'Joined ✓';
+      join.disabled = true;
+    } else if (isFull(invitation)) {
+      join.textContent = 'Full';
+      join.disabled = true;
+    } else {
+      join.textContent = 'Join';
+      join.onclick = function() {
+        joinEvent(invitation);
+      };
+    }
 
     card.appendChild(tag);
     card.appendChild(title);
@@ -608,8 +647,36 @@ document.getElementById('inviteForm').addEventListener('submit', async function(
 });
 
 // ---------- Other actions ----------
-function joinEvent(id) {
-  notify('Joining invitations will be available soon.');
+async function joinEvent(invitation) {
+  if (!tgUser) {
+    notify('Open this app inside Telegram to join.');
+    return;
+  }
+  if (isMine(invitation) || hasJoined(invitation.id)) return;
+  if (isFull(invitation)) {
+    notify('This invitation is full.');
+    return;
+  }
+
+  try {
+    const res = await fetch(JOINS_API, {
+      method: 'POST',
+      headers: Object.assign({ 'Prefer': 'return=minimal' }, HEADERS),
+      body: JSON.stringify({
+        invitation_id: invitation.id,
+        telegram_id: tgUser.id,
+        name: tgUser.first_name || 'Guest'
+      })
+    });
+
+    if (!res.ok && res.status !== 409) throw new Error('HTTP ' + res.status);
+
+    joins.push({ invitation_id: invitation.id, telegram_id: tgUser.id });
+    render();
+    notify('You joined this invitation!');
+  } catch (e) {
+    notify('Could not join. Please try again.');
+  }
 }
 
 function showMyEvents() {
